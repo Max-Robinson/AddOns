@@ -1,3 +1,4 @@
+-- Initialize all static variables
 local loc = GetLocale()
 local dbs = { "items", "quests", "quests-itemreq", "objects", "units", "zones", "professions", "areatrigger", "refloot" }
 local noloc = { "items", "quests", "objects", "units" }
@@ -10,6 +11,14 @@ local function patchtable(base, diff)
     else
       base[k] = v
     end
+  end
+end
+
+-- Detect a typo from old clients and re-apply the typo to the zones table
+-- This is a workaround which is required until all clients are updated
+for id, name in pairs({GetMapZones(2)}) do
+  if name == "Northwind " then
+    pfDB["zones"]["enUS-turtle"][5581] = "Northwind "
   end
 end
 
@@ -33,6 +42,12 @@ if loc_update then patchtable(loc_core, loc_update) end
 
 if pfDB["minimap-turtle"] then patchtable(pfDB["minimap"], pfDB["minimap-turtle"]) end
 if pfDB["meta-turtle"] then patchtable(pfDB["meta"], pfDB["meta-turtle"]) end
+
+-- Detect german client patch and switch some databases
+if TURTLE_DE_PATCH then
+  pfDB["zones"]["loc"] = pfDB["zones"]["deDE"] or pfDB["zones"]["enUS"]
+  pfDB["professions"]["loc"] = pfDB["professions"]["deDE"] or pfDB["professions"]["enUS"]
+end
 
 -- Update bitmasks to include custom races
 if pfDB.bitraces then
@@ -58,6 +73,85 @@ end
 
 -- Reload all pfQuest internal database shortcuts
 pfDatabase:Reload()
+
+local function strsplit(delimiter, subject)
+  if not subject then return nil end
+  local delimiter, fields = delimiter or ":", {}
+  local pattern = string.format("([^%s]+)", delimiter)
+  string.gsub(subject, pattern, function(c) fields[table.getn(fields)+1] = c end)
+  return unpack(fields)
+end
+
+-- Complete quest id including all pre quests
+local function complete(history, qid)
+  -- ignore empty or broken questid
+  if not qid or not tonumber(qid) then return end
+
+  -- mark quest as complete
+  local time = pfQuest_history[qid] and pfQuest_history[qid][1] or 0
+  local level = pfQuest_history[qid] and pfQuest_history[qid][2] or 0
+  history[qid] = { time, level }
+
+  -- complete all quests that are closed by the selcted one
+  local close = pfDB["quests"]["data"][qid] and pfDB["quests"]["data"][qid]["close"]
+  if close then
+    for _, qid in pairs(close) do
+      if not history[qid] then complete(history, qid) end
+    end
+  end
+
+  -- make sure all prequests are marked as done aswell
+  local prequests = pfDB["quests"]["data"][qid] and pfDB["quests"]["data"][qid]["pre"]
+  if prequests then
+    for _, qid in pairs(prequests) do
+      if not history[qid] then complete(history, qid) end
+    end
+  end
+end
+
+-- Temporary workaround for a faction group translation error
+
+-- Add function to query for quest completion
+local query = CreateFrame("Frame")
+query:Hide()
+
+query:SetScript("OnEvent", function()
+  if arg1 == "TWQUEST" then
+    for _, qid in pairs({strsplit(" ", arg2)}) do
+      complete(this.history, tonumber(qid))
+    end
+  end
+end)
+
+query:SetScript("OnShow", function()
+  this.history = {}
+  this.time = GetTime()
+  this:RegisterEvent("CHAT_MSG_ADDON")
+  SendChatMessage(".queststatus", "GUILD")
+end)
+
+query:SetScript("OnHide", function()
+  this:UnregisterEvent("CHAT_MSG_ADDON")
+
+  local count = 0
+  for qid in pairs(this.history) do count = count + 1 end
+
+  DEFAULT_CHAT_FRAME:AddMessage("|cff33ffccpf|cffffffffQuest|r: A total of " .. count .. " quests have been marked as completed.")
+
+  pfQuest_history = this.history
+  this.history = nil
+
+  pfQuest:ResetAll()
+end)
+
+query:SetScript("OnUpdate", function()
+  if GetTime() > this.time + 3 then this:Hide() end
+end)
+
+function pfDatabase:QueryServer()
+  DEFAULT_CHAT_FRAME:AddMessage("|cff33ffccpf|cffffffffQuest|r: Receiving quest data from server...")
+  query:Show()
+end
 
 -- Automatically clear quest cache if new turtle quests have been found
 local updatecheck = CreateFrame("Frame")

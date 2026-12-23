@@ -208,10 +208,14 @@ pfMap.tooltip:SetScript("OnShow", function()
   -- abort if tooltips are disabled
   if pfQuest_config.showtooltips == "0" then return end
 
-  local name = getglobal("GameTooltipTextLeft1") and getglobal("GameTooltipTextLeft1"):GetText()
+  local name = getglobal("GameTooltipTextLeft1") and getglobal("GameTooltipTextLeft1"):GetText() or "__NONE__"
   local zone = pfMap:GetMapID(GetCurrentMapContinent(), GetCurrentMapZone())
 
-  if name and pfMap.tooltips[name] and pfMap.tooltips[name] then
+  -- remove all colors from received tooltip text
+  name = string.gsub(name, "|c%x%x%x%x%x%x%x%x", "")
+  name = string.gsub(name, "|r", "")
+
+  if pfMap.tooltips[name] and pfMap.tooltips[name] then
     for title, obj in pairs(pfMap.tooltips[name]) do
       if obj[zone] then
         pfMap:ShowTooltip(obj[zone], GameTooltip)
@@ -253,7 +257,7 @@ function pfMap:HexDifficultyColor(level, force)
   if force and UnitLevel("player") < level then
     return "|cffff5555"
   else
-    local c = GetDifficultyColor(level)
+    local c = pfQuestCompat.GetDifficultyColor(level)
     return string.format("|cff%02x%02x%02x", c.r*255, c.g*255, c.b*255)
   end
 end
@@ -351,6 +355,12 @@ function pfMap:ShowTooltip(meta, tooltip)
       end
 
       if not catchFallback and meta["texture"] and meta["qlvl"] then
+        local texts = meta["questid"] and pfDB["quests"]["loc"][meta["questid"]] or nil
+
+        if texts and texts["O"] and texts["O"] ~= "" then
+          tooltip:AddLine(pfDatabase:FormatQuestText(texts["O"]),1,1,.9,true)
+        end
+
         local qlvlstr = pfQuest_Loc["Level"] .. ": " .. pfMap:HexDifficultyColor(meta["qlvl"]) .. meta["qlvl"] .. "|r"
         local qminstr = meta["qmin"] and " / " .. pfQuest_Loc["Required"] .. ": " .. pfMap:HexDifficultyColor(meta["qmin"], true) .. meta["qmin"] .. "|r"  or ""
         tooltip:AddLine("|cffaaaaaa- |r" .. qlvlstr .. qminstr , .8,.8,.8)
@@ -399,7 +409,16 @@ end
 
 function pfMap:ShowMapID(map)
   if map then
-    WorldMapFrame:Show()
+    if ToggleWorldMap then
+      -- vanilla & tbc
+      if not WorldMapFrame:IsShown() then
+        ToggleWorldMap()
+      end
+    else
+      -- wotlk
+      WorldMapFrame:Show()
+    end
+
     pfMap:SetMapByID(map)
     pfMap:UpdateNodes()
     return true
@@ -425,11 +444,19 @@ local customids = {
   ["AlteracValley"] = 2597,
 }
 
+local map_zone_cache = { }
 function pfMap:GetMapID(cid, mid)
   cid = cid or GetCurrentMapContinent()
   mid = mid or GetCurrentMapZone()
 
-  local list = {GetMapZones(cid)}
+  -- GetMapZones() should always return the same amount
+  -- of zones for each continent, so we can cache it to
+  -- avoid further creations of the same table.
+  if not map_zone_cache[cid] then
+    map_zone_cache[cid] = { GetMapZones(cid) }
+  end
+
+  local list = map_zone_cache[cid]
   local name = list[mid]
   local id = pfMap:GetMapIDByName(name)
   id = id or customids[GetMapInfo()]
@@ -526,6 +553,22 @@ function pfMap:AddNode(meta)
   pfMap.queue_update = GetTime()
 end
 
+function pfMap:GetNodes(addon, title)
+  local nodes = {}
+
+  if title and pfMap.nodes[addon] then
+    for map, foo in pairs(pfMap.nodes[addon]) do
+      for coords, node in pairs(pfMap.nodes[addon][map]) do
+        if pfMap.nodes[addon][map][coords][title] then
+          table.insert(nodes, pfMap.nodes[addon][map][coords][title])
+        end
+      end
+    end
+  end
+
+  return nodes
+end
+
 function pfMap:DeleteNode(addon, title)
   -- remove tooltips
   if not addon then
@@ -591,6 +634,11 @@ function pfMap:NodeClick()
 end
 
 function pfMap:NodeEnter()
+  -- wotlk: need to disable blop tooltips first
+  if compat.client >= 30300 then
+    WorldMapPOIFrame.allowBlobTooltip = false
+  end
+
   local tooltip = this:GetParent() == WorldMapButton and WorldMapTooltip or GameTooltip
   tooltip:SetOwner(this, "ANCHOR_LEFT")
   this.spawn = this.spawn or UNKNOWN
@@ -626,6 +674,11 @@ function pfMap:NodeEnter()
 end
 
 function pfMap:NodeLeave()
+  -- wotlk: re-enable blop tooltips
+  if compat.client >= 30300 then
+    WorldMapPOIFrame.allowBlobTooltip = true
+  end
+
   local tooltip = this:GetParent() == WorldMapButton and WorldMapTooltip or GameTooltip
   tooltip:Hide()
   pfMap.highlight = nil
@@ -635,10 +688,10 @@ function pfMap:BuildNode(name, parent)
   local f = CreateFrame("Button", name, parent)
 
   if parent == WorldMapButton then
-    f.defalpha = pfQuest_config["worldmaptransp"] + 0
+    f.defalpha = tonumber(pfQuest_config["worldmaptransp"]) or 1
     f.defsize = 16
   else
-    f.defalpha = pfQuest_config["minimaptransp"] + 0
+    f.defalpha = tonumber(pfQuest_config["minimaptransp"]) or 1
     f.defsize = 16
     f.minimap = true
   end
@@ -653,6 +706,10 @@ function pfMap:BuildNode(name, parent)
   f.tex = f:CreateTexture(nil, "BACKGROUND")
   f.tex:SetAllPoints(f)
 
+  f.pic = f:CreateTexture(nil, "NORMAL")
+  f.pic:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+  f.pic:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
+
   f.hl = f:CreateTexture(nil, "BORDER")
   f.hl:SetTexture(pfQuestConfig.path.."\\img\\track")
   f.hl:SetPoint("TOPLEFT", f, "TOPLEFT", -5, 5)
@@ -662,7 +719,7 @@ function pfMap:BuildNode(name, parent)
 end
 
 pfMap.highlightdb = {}
-function pfMap:UpdateNode(frame, node, color, obj)
+function pfMap:UpdateNode(frame, node, color, obj, distance)
   -- clear node to title association table
   if pfMap.highlightdb[frame] then
     for k,v in pairs(pfMap.highlightdb[frame]) do
@@ -710,6 +767,8 @@ function pfMap:UpdateNode(frame, node, color, obj)
       frame.quest       = tab.quest
       frame.qlvl        = tab.qlvl
       frame.itemreq     = tab.itemreq
+      frame.arrow       = tab.arrow
+      frame.icon        = tab.icon
 
       if pfQuest_config["spawncolors"] == "1" then
         frame.color = tab.spawn or tab.title
@@ -722,6 +781,7 @@ function pfMap:UpdateNode(frame, node, color, obj)
   if ( frame.updateTexture or frame.updateVertex or not frame.tex:GetTexture() ) and frame.texture then
     frame.tex:SetTexture(frame.texture)
     frame.tex:SetVertexColor(1,1,1)
+    frame.pic:Hide()
 
     if frame.updateVertex and frame.vertex then
       local r, g, b = unpack(frame.vertex)
@@ -732,7 +792,28 @@ function pfMap:UpdateNode(frame, node, color, obj)
   end
 
   if ( frame.updateColor or frame.updateTexture or not frame.tex:GetTexture() ) and not frame.texture then
-    local r,g,b = str2rgb(frame.color)
+    local r, g, b = str2rgb(frame.color)
+
+    if (frame.title and pfQuest.icons[frame.title]) or frame.icon then
+      local texture = (frame.title and pfQuest.icons[frame.title]) or frame.icon
+      frame.pic:SetTexture(texture)
+      frame.pic:Show()
+
+      if obj == "minimap" then
+        -- Start fading the icon at 72% and have the icon fully
+        -- translucent at 80% of half the minimap size.
+        -- Fade animation range between 72% and 80%.
+        local halfsize = pfMap.drawlayer:GetWidth()/2
+        local fade_in = halfsize/100*72
+        local fade_out = halfsize/100*80
+        local alpha = ((distance or fade_out) - fade_in) / (fade_out - fade_in)
+        alpha = math.max(alpha, 0)
+        alpha = math.min(alpha, 1)
+        frame.pic:SetAlpha(alpha)
+      end
+    else
+      frame.pic:Hide()
+    end
 
     if obj == "minimap" and pfQuest_config["cutoutminimap"] == "1" then
       frame.tex:SetTexture(pfQuestConfig.path.."\\img\\nodecut")
@@ -740,9 +821,6 @@ function pfMap:UpdateNode(frame, node, color, obj)
     elseif obj ~= "minimap" and pfQuest_config["cutoutworldmap"] == "1" then
       frame.tex:SetTexture(pfQuestConfig.path.."\\img\\nodecut")
       frame.tex:SetVertexColor(r,g,b,1)
-    elseif frame.title and pfQuest.icons[frame.title] then
-      frame.tex:SetTexture(pfQuest.icons[frame.title])
-      frame.tex:SetVertexColor(1,1,1,1)
     else
       frame.tex:SetTexture(pfQuestConfig.path.."\\img\\node")
       frame.tex:SetVertexColor(r,g,b,1)
@@ -805,7 +883,8 @@ function pfMap:UpdateNodes()
         if ( pfQuest_config["routecluster"] == "1" and pfMap.pins[i].layer >= 9 ) or
           ( pfQuest_config["routeender"] == "1" and pfMap.pins[i].layer == 4) or
           ( pfQuest_config["routestarter"] == "1" and pfMap.pins[i].layer == 1 and pfMap.pins[i].texture) or
-          ( pfQuest_config["routestarter"] == "1" and pfMap.pins[i].layer == 2)
+          ( pfQuest_config["routestarter"] == "1" and pfMap.pins[i].layer == 2) or
+          pfMap.pins[i].arrow == true
         then
           pfQuest.route:AddPoint({ x, y, pfMap.pins[i] })
         end
@@ -918,10 +997,11 @@ function pfMap:UpdateMinimap()
         end
 
         local display = nil
+        local distance = sqrt(xPos * xPos + yPos * yPos)
+
         if pfUI.minimap then
           display = ( abs(xPos) + 8 < pfMap.drawlayer:GetWidth() / 2 and abs(yPos) + 8 < pfMap.drawlayer:GetHeight()/2 ) and true or nil
         else
-          local distance = sqrt(xPos * xPos + yPos * yPos)
           display = ( distance + 8 < pfMap.drawlayer:GetWidth() / 2 ) and true or nil
         end
 
@@ -930,7 +1010,7 @@ function pfMap:UpdateMinimap()
             pfMap.mpins[i] = pfMap:BuildNode(nodename .. i, pfMap.drawlayer)
           end
 
-          pfMap:UpdateNode(pfMap.mpins[i], node, color, "minimap")
+          pfMap:UpdateNode(pfMap.mpins[i], node, color, "minimap", distance)
 
           pfMap.mpins[i].hl:Hide()
 
@@ -997,7 +1077,7 @@ pfMap:SetScript("OnUpdate", function()
         transition = frame:Animate((frame.texture and frame.defsize + 4 or frame.defsize), 1, fps) or transition
       elseif not highlight and pfMap.highlight then
         -- fade node
-        transition = frame:Animate(frame.defsize, tonumber(pfQuest_config["nodefade"]), fps) or transition
+        transition = frame:Animate(frame.defsize, tonumber(pfQuest_config["nodefade"]) or 0.3, fps) or transition
       elseif frame.texture or frame.cluster then
         -- defaults for textured nodes
         transition = frame:Animate(frame.defsize, 1, fps) or transition
@@ -1035,3 +1115,34 @@ pfMap:SetScript("OnUpdate", function()
     hidecluster = nil
   end
 end)
+
+-- only hook for 3.3.5
+if compat.client >= 30300 then
+  -- Initialize a variable to track the previous clicked title
+  local previousTitle = nil
+  -- Highlight Map Quest Log Selection Nodes
+  local pfHookWorldMapQuestFrame_OnMouseUp = WorldMapQuestFrame_OnMouseUp
+  WorldMapQuestFrame_OnMouseUp = function(self)
+    pfHookWorldMapQuestFrame_OnMouseUp(self)
+    WorldMapBlobFrame:Hide()
+    WorldMapFrame_ClearQuestPOIs()
+    if not IsShiftKeyDown() then
+      pfMap.highlight = nil
+      local questLogIndex = GetQuestLogSelection()
+      local title = GetQuestLogTitle(questLogIndex)
+
+      if title then
+        if previousTitle == title then
+          -- Reset the highlight if the same title is clicked again
+          pfMap.highlight = nil
+          previousTitle = nil
+        else
+          -- Logic for highlighting nodes associated with the clicked quest
+          pfMap.highlight = title
+          previousTitle = title
+          pfMap.queue_update = GetTime()
+        end
+      end
+    end
+  end
+end

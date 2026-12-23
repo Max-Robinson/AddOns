@@ -1,7 +1,7 @@
 -- multi api compat
 local compat = pfQuestCompat
 
-pfDatabase = {}
+pfDatabase = { icons = {} }
 
 local loc = GetLocale()
 local dbs = { "items", "quests", "quests-itemreq", "objects", "units", "zones", "professions", "areatrigger", "refloot" }
@@ -12,10 +12,11 @@ pfDB.locales = {
   ["koKR"] = "Korean",
   ["frFR"] = "French",
   ["deDE"] = "German",
-  ["zhCN"] = "Chinese",
-  ["zhTW"] = "Taiwanese",
+  ["zhCN"] = "Chinese (Simplified)",
+  ["zhTW"] = "Chinese (Traditional)",
   ["esES"] = "Spanish",
   ["ruRU"] = "Russian",
+  ["ptBR"] = "Portuguese",
 }
 
 -- Patch databases to further expansions
@@ -162,6 +163,22 @@ for id, db in pairs(dbs) do
   pfDatabase.dbstring = pfDatabase.dbstring .. " |cffcccccc[|cffffffff" .. db .. "|cffcccccc:|cff33ffcc" .. ( pfDB[db][loc] and loc or "enUS" ) .. "|cffcccccc]"
 end
 
+-- track all previous meta selections on login
+pfDatabase.tracking = CreateFrame("Frame", "pfDatabaseMetaTracking", UIParent)
+pfDatabase.tracking:RegisterEvent("PLAYER_ENTERING_WORLD")
+pfDatabase.tracking:SetScript("OnEvent", function()
+  -- break on empty config
+  if not pfQuest_track then return end
+
+  -- enable all tracked
+  for name, data in pairs(pfQuest_track) do
+    pfDatabase:SearchMetaRelation(data[1], data[2])
+  end
+
+  -- remove events
+  this:UnregisterAllEvents()
+end)
+
 -- track questitems to maintain object requirements
 pfDatabase.itemlist = CreateFrame("Frame", "pfDatabaseQuestItemTracker", UIParent)
 pfDatabase.itemlist.update = 0
@@ -261,7 +278,7 @@ CreateFrame("Frame", "pfQuestLocaleCheck", UIParent):SetScript("OnUpdate", funct
     ItemRefTooltip:Hide()
 
     -- check for noloc
-    if name and name ~= "" and pfDB["items"][loc][6948] then
+    if name and name ~= "" and pfDB["items"][loc] and pfDB["items"][loc][6948] then
       if not strfind(name, pfDB["items"][loc][6948], 1) then
         pfDatabase.dbstring = ""
         for id, db in pairs(dbs) do
@@ -337,6 +354,7 @@ local bitclasses = {
   [4] = "HUNTER",
   [8] = "ROGUE",
   [16] = "PRIEST",
+  [32] = "DEATHKNIGHT",
   [64] = "SHAMAN",
   [128] = "MAGE",
   [256] = "WARLOCK",
@@ -346,8 +364,21 @@ local bitclasses = {
 -- make it public for extensions
 pfDB.bitclasses = bitclasses
 
+function pfDatabase:IsFriendly(id)
+  if id and units[id] and units[id].fac then
+    local faction = string.lower(UnitFactionGroup("player") or "")
+    faction = faction == "horde" and "H" or faction == "alliance" and "A" or "UNKNOWN"
+
+    if string.find(units[id].fac, faction) then
+      return true
+    end
+  end
+
+  return false
+end
+
 function pfDatabase:BuildQuestDescription(meta)
-  if not meta.title or not meta.quest or not meta.QTYPE then return end
+  if not meta.title or not meta.quest or not meta.QTYPE then return meta.description end
 
   if meta.QTYPE == "NPC_START" then
     return string.format(pfQuest_Loc["Speak with |cff33ffcc%s|r to obtain |cffffcc00[!]|cff33ffcc %s|r"], (meta.spawn or UNKNOWN), (meta.quest or UNKNOWN))
@@ -358,7 +389,11 @@ function pfDatabase:BuildQuestDescription(meta)
   elseif meta.QTYPE == "OBJECT_END" then
     return string.format(pfQuest_Loc["Interact with |cff33ffcc%s|r to complete |cffffcc00[?]|cff33ffcc %s|r"], (meta.spawn or UNKNOWN), (meta.quest or UNKNOWN))
   elseif meta.QTYPE == "UNIT_OBJECTIVE" then
-    return string.format(pfQuest_Loc["Kill |cff33ffcc%s|r"], (meta.spawn or UNKNOWN))
+    if pfDatabase:IsFriendly(meta.spawnid) then
+      return string.format(pfQuest_Loc["Talk to |cff33ffcc%s|r"], (meta.spawn or UNKNOWN))
+    else
+      return string.format(pfQuest_Loc["Kill |cff33ffcc%s|r"], (meta.spawn or UNKNOWN))
+    end
   elseif meta.QTYPE == "UNIT_OBJECTIVE_ITEMREQ" then
     return string.format(pfQuest_Loc["Use |cff33ffcc%s|r on |cff33ffcc%s|r"], (meta.itemreq or UNKNOWN), (meta.spawn or UNKNOWN))
   elseif meta.QTYPE == "OBJECT_OBJECTIVE" then
@@ -396,6 +431,18 @@ function pfDatabase:ShowExtendedTooltip(id, tooltip, parent, anchor, offx, offy)
   end
 
   if data then
+    -- scan for active quests
+    local queststate = pfQuest_history[id] and 2 or 0
+    queststate = pfQuest.questlog[id] and 1 or queststate
+
+    if queststate == 0 then
+      tooltip:AddLine(pfQuest_Loc["You don't have this quest."] .. "\n\n", 1, .5, .5)
+    elseif queststate == 1 then
+      tooltip:AddLine(pfQuest_Loc["You are on this quest."] .. "\n\n", 1, 1, .5)
+    elseif queststate == 2 then
+      tooltip:AddLine(pfQuest_Loc["You already did this quest."] .. "\n\n", .5, 1, .5)
+    end
+
     -- quest start
     if data["start"] then
       for key, db in pairs({["U"]="units", ["O"]="objects", ["I"]="items"}) do
@@ -446,12 +493,12 @@ function pfDatabase:ShowExtendedTooltip(id, tooltip, parent, anchor, offx, offy)
     end
     if data["lvl"] then
       local questlevel = tonumber(data["lvl"])
-      local color = GetDifficultyColor(questlevel)
+      local color = pfQuestCompat.GetDifficultyColor(questlevel)
       tooltip:AddLine("|cffffffff" .. pfQuest_Loc["Quest Level"] .. ": |r" .. questlevel, color.r, color.g, color.b)
     end
     if data["min"] then
       local questlevel = tonumber(data["min"])
-      local color = GetDifficultyColor(questlevel)
+      local color = pfQuestCompat.GetDifficultyColor(questlevel)
       tooltip:AddLine("|cffffffff" .. pfQuest_Loc["Required Level"] .. ": |r" .. questlevel, color.r, color.g, color.b)
     end
   end
@@ -500,7 +547,7 @@ function pfDatabase:GetHexDifficultyColor(level, force)
   if force and UnitLevel("player") < level then
     return "|cffff5555"
   else
-    local c = GetDifficultyColor(level)
+    local c = pfQuestCompat.GetDifficultyColor(level)
     return string.format("|cff%02x%02x%02x", c.r*255, c.g*255, c.b*255)
   end
 end
@@ -537,7 +584,7 @@ function pfDatabase:GetRaceMaskByID(id, db)
       end
 
       -- apply starter faction as racemask
-      if questStartRaceMask > 0 and questStartRaceMask ~= raceMask then
+      if raceMask == 0 and questStartRaceMask > 0 and questStartRaceMask ~= raceMask then
         raceMask = questStartRaceMask
       end
     end
@@ -618,7 +665,7 @@ function pfDatabase:SearchAreaTriggerID(id, meta, maps, prio)
   for _, data in pairs(areatrigger[id]["coords"]) do
     local x, y, zone = unpack(data)
 
-    if zone > 0 then
+    if zone and zone > 0 then
       -- add all gathered data
       meta = meta or {}
       meta["spawn"] = pfQuest_Loc["Exploration Mark"]
@@ -688,46 +735,106 @@ local alias = {
   ["raremobs"] = "rares",
 }
 
+local skill = {
+  ["herbs"] = true,
+  ["mines"] = true,
+  ["rares"] = true,
+  ["chests"] = true,
+}
+
 function pfDatabase:SearchMetaRelation(query, meta, show)
   local maps = {}
 
-  local faction
-  local relname = query[1] -- search name (chests)
-  local relmins = query[2] -- min skill level
-  local relmaxs = query[3] -- max skill level
+  -- abort on invalid queries
+  if not query.name then return end
 
-  relname = alias[relname] or relname
+  -- convert track name aliases
+  local track = alias[query.name] or query.name
 
-  if pfDB["meta"] and pfDB["meta"][relname] then
-    if relname == "flight" then
-      meta["texture"] = pfQuestConfig.path.."\\img\\available_c"
-      meta["vertex"] = { .4, 1, .4 }
+  if pfDB["meta"] and pfDB["meta"][track] then
+    -- check which faction should be searched
+    local faction = query.faction and string.lower(query.faction) or string.lower(UnitFactionGroup("player"))
+    faction = faction == "horde" and "H" or faction == "alliance" and "A" or ""
 
-      if relmins then
-        faction = string.lower(relmins)
+    -- iterate over all tracking entries
+    for entry, value in pairs(pfDB["meta"][track]) do
+      if skill[track] and tonumber(query.min) and tonumber(value) < tonumber(query.min) then
+        -- required skill is lower than the queried one
+      elseif skill[track] and tonumber(query.max) and tonumber(value) > tonumber(query.max) then
+        -- required skill is lower than the queried one
+      elseif not skill[track] and not string.find(value, faction) then
+        -- faction is different from the queried one
       else
-        faction = string.lower(UnitFactionGroup("player"))
-      end
+        local prev_icon = meta.icon
+        local object = pfDB["objects"]["loc"][math.abs(entry)]
+        local unit = pfDB["units"]["loc"][entry]
 
-      faction = faction == "horde" and "H" or faction == "alliance" and "A" or ""
-    elseif relname == "rares" then
-      meta["texture"] = pfQuestConfig.path.."\\img\\fav"
-    end
-
-    for id, skill in pairs(pfDB["meta"][relname]) do
-      if ( not tonumber(relmins) or tonumber(relmins) <= skill ) and
-         ( not tonumber(relmaxs) or tonumber(relmaxs) >= skill ) and
-         ( not faction or string.find(skill, faction))
-      then
-        if id < 0 then
-          pfDatabase:SearchObjectID(math.abs(id), meta, maps)
-        else
-          pfDatabase:SearchMobID(id, meta, maps)
+        -- handle custom tracking icons
+        if pfQuest_config.trackingicons == "0" then
+          meta.icon = nil
+        elseif entry < 0 and object and pfDatabase.icons[object] then
+          meta.icon = pfDatabase.icons[object]
+        elseif entry > 0 and unit and pfDatabase.icons[unit] then
+          meta.icon = pfDatabase.icons[unit]
         end
+
+        if entry < 0 then
+          pfDatabase:SearchObjectID(math.abs(entry), meta, maps)
+        else
+          pfDatabase:SearchMobID(entry, meta, maps)
+        end
+
+        meta.icon = prev_icon
       end
     end
   end
 
+  return maps
+end
+
+-- Search TrackMeta
+-- Scans for all entries within the specified list
+-- Adds map nodes for each, saves it to the persistent
+-- tracking variable per character and returns a map table
+function pfDatabase:TrackMeta(list, state)
+  local list = alias[list] and alias[list] or list
+  local identifier = "TRACK_"..string.upper(list)
+
+  local meta = {
+    ["addon"] = identifier,
+    ["icon"] = pfQuestConfig.path.."\\img\\tracking\\"..list,
+  }
+
+  local query = {
+    name = list
+  }
+
+  local maps = nil
+
+  -- hide previous tracks
+  pfQuest_track[list] = nil
+  pfMap:DeleteNode(identifier)
+  pfMap:UpdateNodes()
+
+  -- break here if nothing should be tracked
+  if not state then return end
+
+  -- add extended state values to query
+  -- this is used for min/max values
+  if type(state) == "table" then
+    for k, v in pairs(state) do
+      query[k] = v
+    end
+  end
+
+  -- save and perform the actual meta tracking
+  pfQuest_track[list] = { query, meta }
+  local maps = pfDatabase:SearchMetaRelation(query, meta)
+
+  -- remove invalid results
+  if not maps then pfQuest_track[list] = nil end
+
+  -- return map results
   return maps
 end
 
@@ -996,7 +1103,9 @@ function pfDatabase:SearchQuestID(id, meta, maps)
   meta["qmin"] = quests[id]["min"]
 
   -- clear previous unified quest nodes
-  pfMap.unifiedcache[meta.quest] = {}
+  if meta.quest then
+    pfMap.unifiedcache[meta.quest] = {}
+  end
 
   if pfQuest_config["currentquestgivers"] == "1" then
     -- search quest-starter
@@ -1232,7 +1341,7 @@ function pfDatabase:SearchQuestID(id, meta, maps)
   local addon = meta["addon"] or "PFDB"
   if pfMap.nodes[addon] then
     for map in pairs(pfMap.nodes[addon]) do
-      if pfMap.unifiedcache[meta.quest] and pfMap.unifiedcache[meta.quest][map] then
+      if meta.quest and pfMap.unifiedcache[meta.quest] and pfMap.unifiedcache[meta.quest][map] then
         for hash, data in pairs(pfMap.unifiedcache[meta.quest][map]) do
           meta = data.meta
           meta["title"] = meta["quest"]
@@ -1405,6 +1514,26 @@ function pfDatabase:SearchQuests(meta, maps)
   end
 end
 
+-- AddCustomIcon
+-- Helper function to add custom tracking node icons
+--   id: negative for objects, positive for units
+--   img: path to the image that is appended to root
+--   root: optional, default: "Interface\\AddOns\\pfQuest"
+function pfDatabase:AddCustomIcon(id, img, root)
+  if not id or not img then return end
+
+  root = root and root .. "\\" or pfQuestConfig.path .. "\\"
+
+  local object = pfDB["objects"]["loc"][math.abs(id)]
+  local unit = pfDB["units"]["loc"][math.abs(id)]
+
+  if id < 0 and object then
+    pfDatabase.icons[object] = root .. img
+  elseif id > 0 and unit then
+    pfDatabase.icons[unit] = root .. img
+  end
+end
+
 function pfDatabase:FormatQuestText(questText)
   questText = string.gsub(questText, "$[Nn]", UnitName("player"))
   questText = string.gsub(questText, "$[Cc]", strlower(UnitClass("player")))
@@ -1422,7 +1551,7 @@ function pfDatabase:GetQuestIDs(qid)
   if GetQuestLink then
     local questLink = GetQuestLink(qid)
       if questLink then
-      local _, _, id = strfind(questLink, "|c.*|Hquest:([%d]+):([%d]+)|h%[(.*)%]|h|r")
+      local _, _, id = strfind(questLink, "|c.*|Hquest:([%d]+):([-]?[%d]+)|h%[(.*)%]|h|r")
       if id then return { [1] = tonumber(id) } end
     end
   end
@@ -1435,6 +1564,9 @@ function pfDatabase:GetQuestIDs(qid)
 
   if header or not title then return end
   local identifier = title .. ":" .. ( level or "") .. ":" .. ( objective or "") .. ":" .. ( text or "")
+
+  -- always make sure the quest-cache exists
+  pfQuest_questcache = pfQuest_questcache or {}
 
   if pfQuest_questcache[identifier] and pfQuest_questcache[identifier][1] then
     return pfQuest_questcache[identifier]
@@ -1705,4 +1837,41 @@ end)
 
 function pfDatabase:ScanServer()
   pfServerScan:Show()
+end
+
+function pfDatabase:QueryServer()
+  -- break here on incompatible versions
+  if not QueryQuestsCompleted then
+    DEFAULT_CHAT_FRAME:AddMessage("|cff33ffccpf|cffffffffQuest: Option is not available on your server.")
+    return
+  end
+
+  QueryQuestsCompleted()  -- Send the request to the server
+
+  local frame = CreateFrame("Frame")  -- Create a new frame
+  frame:RegisterEvent("QUEST_QUERY_COMPLETE")  -- Register the event on the frame
+
+  local function OnQuestQueryComplete()
+    frame:UnregisterEvent("QUEST_QUERY_COMPLETE")  -- Unregister the event once it's triggered
+
+    -- Retrieve completed quests after the QUEST_QUERY_COMPLETE event
+    local completedQuests = GetQuestsCompleted()
+
+    if type(completedQuests) == "table" then
+      for questID, _ in pairs(completedQuests) do
+        pfQuest_history[questID] = { time(), UnitLevel("player") }
+      end
+
+      -- Reset all quest markers after processing completed quests
+      pfQuest:ResetAll()
+    elseif completedQuests == nil then
+      -- Handle the case where GetQuestsCompleted() returned nil
+      print("Error: GetQuestsCompleted() returned nil.")
+    else
+      -- Handle the case where GetQuestsCompleted() did not return a valid table
+      print("Error: GetQuestsCompleted() did not return a valid table. Value: ", completedQuests)
+    end
+  end
+
+  frame:SetScript("OnEvent", OnQuestQueryComplete)  -- Set the event handler
 end
